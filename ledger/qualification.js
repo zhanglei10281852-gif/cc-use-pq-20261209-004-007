@@ -1,4 +1,5 @@
 import { demand, int, key } from '../lib/contract.js';
+import { SALVAGE_VERSION } from './salvage.js';
 
 const CAT = {
   routine: { label: 'confirm-in-window', expected: ['confirmed'] },
@@ -53,6 +54,7 @@ function initial(ref) {
     referent: { situation: ref.situation, status: ref.review.status },
     unreadable: [],
     otherProvenance: [],
+    partialEvidence: [],
     controls: Object.entries(CAT).map(([situation, row]) => slotFor(situation, row)),
   };
 }
@@ -74,6 +76,21 @@ async function acceptEntry(cabinet, ledger, book, seen, item) {
     ({ body } = await cabinet.get(item.id));
   } catch (error) {
     ledger.unreadable.push({ id: item.id, reason: error.code ?? 'STORE' });
+    return;
+  }
+  if (body.format === SALVAGE_VERSION) {
+    if (body.origin.elfSha256 !== ledger.origin.elfSha256 || body.origin.buildId !== ledger.origin.buildId) {
+      ledger.otherProvenance.push({ id: item.id, reason: 'different-executable' });
+      return;
+    }
+    ledger.partialEvidence.push({
+      id: body.id,
+      situation: body.situation,
+      mode: body.review.mode,
+      status: body.review.status,
+      defects: body.review.defects.length,
+      decisions: body.review.visits.map(({ visit, result, partial }) => ({ visit, result, partial })),
+    });
     return;
   }
   const mismatch = scope(ledger, body);

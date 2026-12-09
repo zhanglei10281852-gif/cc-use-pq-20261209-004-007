@@ -5,6 +5,7 @@ import { qualify } from '../ledger/qualification.js';
 import { Cabinet } from '../ledger/cabinet.js';
 import { contrastEvidence } from '../ledger/contrast.js';
 import { prepareEvidence } from '../ledger/envelope.js';
+import { defaultTargetFrame, prepareSalvage } from '../ledger/salvage.js';
 import { demand, key } from '../lib/contract.js';
 import { confirmArtifact, withTerminal } from '../native/artifact.js';
 import { runTerminal, validateSituation } from '../native/collection.js';
@@ -16,6 +17,7 @@ import { inspectTape } from '../review/inspect.js';
 
 const commands = {
   collect: { required: ['cabinet', 'id', 'situation'], optional: [] },
+  salvage: { required: ['cabinet', 'id', 'situation'], optional: ['frame', 'mode', 'byte'] },
   review: { required: ['cabinet', 'id'], optional: [] },
   tape: { required: ['cabinet', 'id'], optional: ['visit', 'limit'] },
   list: { required: ['cabinet'], optional: ['after', 'limit'] },
@@ -63,6 +65,42 @@ async function collect(cabinet, { id, situation }) {
   });
 }
 
+async function salvage(cabinet, { id, situation, frame, mode, byte }) {
+  key(id);
+  validateSituation(situation);
+  demand(mode === undefined || ['corrupt', 'erase', 'gap'].includes(mode), 'INPUT',
+    "Damage --mode must be one of corrupt, erase, gap");
+  demand(byte === undefined || (mode ?? 'corrupt') === 'corrupt', 'INPUT',
+    'Damage --byte only applies to corrupt mode');
+  try {
+    await cabinet.get(id);
+    demand(false, 'CONFLICT', 'Evidence ID is already occupied: ' + id);
+  } catch (error) {
+    if (error.code !== 'NOT_FOUND') throw error;
+  }
+  return withTerminal(async (workspace) => {
+    const run = await runTerminal(workspace, situation);
+    const damage = {
+      mode: mode ?? 'corrupt',
+      frame: frame === undefined ? defaultTargetFrame(run.tape) : option(frame, 'frame'),
+    };
+    if (byte !== undefined) {
+      damage.byte = option(byte, 'byte');
+      demand(damage.byte < 32, 'INPUT', 'Damage byte must be within a 32-byte frame');
+    }
+    const body = prepareSalvage({ id, situation, artifact: workspace.artifact, run, damage });
+    await cabinet.put(body);
+    return {
+      id,
+      origin: body.origin,
+      capture: body.capture,
+      damage: body.damage,
+      review: body.review,
+      intactReview: body.baselineReview,
+    };
+  });
+}
+
 async function reproduce(body, tape) {
   return withTerminal(async (workspace) => {
     const { artifact } = workspace;
@@ -83,6 +121,7 @@ export async function dispatch(args) {
   if (name === 'artifact') return withTerminal(({ artifact }) => confirmArtifact(artifact));
   const cabinet = new Cabinet(values.cabinet);
   if (name === 'collect') return collect(cabinet, values);
+  if (name === 'salvage') return salvage(cabinet, values);
   if (name === 'list') return cabinet.list({ after: values.after, limit: option(values.limit, 'limit') });
   if (name === 'compare') {
     const [a, b] = await Promise.all([cabinet.get(values.a), cabinet.get(values.b)]);
@@ -117,6 +156,7 @@ function exitCode(error) {
 const help = [
   'visit-witness',
   'collect   --cabinet DIR --id ID --situation routine|revoked|unconfirmed|late|parallel',
+  'salvage   --cabinet DIR --id ID --situation S [--frame N] [--mode corrupt|erase|gap] [--byte N]',
   'review    --cabinet DIR --id ID',
   'tape      --cabinet DIR --id ID [--visit N] [--limit N]',
   'list      --cabinet DIR [--after ID] [--limit N]',

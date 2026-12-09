@@ -58,9 +58,60 @@ try {
   assert.equal(source.sources.find(({ actor }) => actor === 'terminal').clockOrderMatchesReceipt, false);
   const qualified = await run('qualify', '--anchor', 'routine');
   assert.equal(qualified.result, 'qualified-for-fixture');
+
+  // Partial evidence: the same real parallel batch, with one segment damaged.
+  const scoped = await run('salvage', '--id', 'parallel-scoped', '--situation', 'parallel');
+  assert.equal(scoped.review.mode, 'partial-evidence');
+  assert.deepEqual(scoped.review.counts, { confirmed: 1, outsideAuthority: 0, needsEvidence: 1 });
+  const [intactVisit, blockedVisit] = scoped.review.visits;
+  assert.equal(intactVisit.result, 'confirmed');
+  assert.equal(intactVisit.partial, false);
+  assert.deepEqual(intactVisit.gaps, []);
+  assert.equal(blockedVisit.result, 'needs-evidence');
+  assert.equal(blockedVisit.partial, true);
+  const scopedDefect = scoped.review.defects[0];
+  assert.equal(scopedDefect.scope, 'visit');
+  assert.equal(scopedDefect.visit, blockedVisit.visit);
+  assert.ok(blockedVisit.gaps[0].cannotConfirm.includes('departure'));
+  const reopenedScoped = await run('review', '--id', 'parallel-scoped');
+  assert.deepEqual(reopenedScoped.review, scoped.review);
+  const damagedFrame = await run('frame', '--id', 'parallel-scoped',
+    '--number', String(scopedDefect.frame));
+  assert.equal(damagedFrame.type, 'damaged-frame');
+  assert.equal(damagedFrame.executed.decodable, false);
+  assert.notEqual(damagedFrame.executed.bytes, damagedFrame.intactReference.bytes);
+  const stillRaw = await run('frame', '--id', 'parallel-scoped',
+    '--number', String(intactVisit.witnesses.arrival.frame));
+  assert.equal(stillRaw.type, 'record');
+  assert.equal(stillRaw.executed.kind, 'arrive');
+
+  const blurred = await run('salvage', '--id', 'parallel-blurred', '--situation', 'parallel', '--mode', 'erase');
+  assert.deepEqual(blurred.review.counts, { confirmed: 0, outsideAuthority: 0, needsEvidence: 2 });
+  assert.ok(blurred.review.defects.every(({ scope }) => scope === 'batch'));
+  for (const visit of blurred.review.visits) {
+    assert.equal(visit.result, 'needs-evidence');
+    assert.ok(visit.gaps.every((gap) => gap.cannotConfirm.length > 0 && gap.basis));
+  }
+  const requalified = await run('qualify', '--anchor', 'routine');
+  assert.equal(requalified.result, 'qualified-for-fixture');
+  assert.deepEqual(requalified.partialEvidence.map(({ id }) => id).sort(),
+    ['parallel-blurred', 'parallel-scoped']);
+
   console.log(JSON.stringify({ proof, source, qualified, compiledArtifacts: await dispatch(['artifact']), reports: reports.map(synopsis),
     contrast: comparison.reports.map(({ visit, changed }) => ({ visit, changed })),
-    reconstruction: record, reproduced: { sameFindings: rerun.result, samePhysicalBytes: rerun.rawMatch } }));
+    reconstruction: record, reproduced: { sameFindings: rerun.result, samePhysicalBytes: rerun.rawMatch },
+    partialEvidence: {
+      scoped: {
+        defect: { frame: scopedDefect.frame, scope: scopedDefect.scope, visit: scopedDefect.visit,
+          basis: scopedDefect.basis },
+        visits: scoped.review.visits.map(({ visit, result, partial }) => ({ visit, result, partial })),
+      },
+      blurred: {
+        defects: blurred.review.defects.map(({ kind, scope, basis }) => ({ kind, scope, basis })),
+        visits: blurred.review.visits.map(({ visit, result }) => ({ visit, result })),
+      },
+    },
+  }));
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

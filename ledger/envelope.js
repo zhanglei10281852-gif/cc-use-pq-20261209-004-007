@@ -127,3 +127,7 @@ export async function readEvidence(path, id) {
     await handle.close();
   }
 }
+
+export function readEvidenceText(text, id) {
+  return decodeEvidence(text, id);
+}

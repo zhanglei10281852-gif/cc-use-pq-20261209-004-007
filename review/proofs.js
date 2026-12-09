@@ -1,4 +1,5 @@
 import { int } from '../lib/contract.js';
+import { RECORD_SIZE } from '../wire/record.js';
 
 const stages = ['arrival', 'confirmation', 'departure'];
 
@@ -50,12 +51,53 @@ function actualRecord(record, raw) {
 }
 
 function initialRecord(tape, frame) {
-  if (tape.end.frame === frame) return tape.end;
+  if (tape.end?.frame === frame) return tape.end;
   return tape.records.find((event) => event.frame === frame);
+}
+
+function salvageFrame(body, tape, frame) {
+  const defect = body.review.defects.find((entry) => entry.frame === frame);
+  if (!defect) return null;
+  const damaged = Buffer.from(body.tapeBase64, 'base64');
+  const damagedOffset = (frame - 1) * RECORD_SIZE;
+  const damagedBytes = damagedOffset + RECORD_SIZE <= damaged.length
+    ? damaged.subarray(damagedOffset, damagedOffset + RECORD_SIZE).toString('hex') : null;
+  const intact = Buffer.from(body.intactTapeBase64, 'base64');
+  const intactOffset = (frame - 1) * RECORD_SIZE;
+  const intactBytes = intactOffset + RECORD_SIZE <= intact.length
+    ? intact.subarray(intactOffset, intactOffset + RECORD_SIZE).toString('hex') : null;
+  const scoped = defect.scope === 'visit';
+  return {
+    frame,
+    found: true,
+    type: 'damaged-frame',
+    defect,
+    conclusion: scoped ?
+      `defect proven to concern visit ${defect.visit}; other visits remain decidable` :
+      'defect cannot be attributed to a single visit; affected visits stay needs-evidence',
+    executed: damagedBytes === null ? null : { bytes: damagedBytes, decodable: false },
+    intactReference: intactBytes === null ? null : {
+      bytes: intactBytes,
+      note: 'pre-damage bytes retained from the same collection round; not part of the salvage decision',
+    },
+    gaps: body.review.visits
+      .filter((visit) => visit.gaps.some((gap) => gap.frame === frame))
+      .map((visit) => ({
+        visit: visit.visit,
+        result: visit.result,
+        blockedQualifications: visit.gaps
+          .filter((gap) => gap.frame === frame)
+          .flatMap((gap) => gap.cannotConfirm),
+      })),
+  };
 }
 
 export function explainFrame(body, tape, frame) {
   int(frame, 1, 4096, 'frame number');
+  if (body.review.mode === 'partial-evidence') {
+    const damaged = salvageFrame(body, tape, frame);
+    if (damaged) return damaged;
+  }
   if (frame > tape.physicalFrames) return { frame, found: false };
   const raw = Buffer.from(body.tapeBase64, 'base64');
   const direct = initialRecord(tape, frame);

@@ -27,7 +27,29 @@ node bin/visit.js frame --cabinet work --id morning --number 2
 
 工况包括正常到访（`routine`）、授权撤回（`revoked`）、未见确认（`unconfirmed`）、超时后到访（`late`）和两组到访交错（`parallel`）。`review` 复核案卷摘要并从原始记录重算。每组到访的结论分为 `confirmed`、`outside-authority`、`needs-evidence`。终端时间使用单轮合成时钟的毫秒刻度。授权从发放时刻起有效，到有效期届满、撤回、会合窗口届满或已结案的最早时刻失效，失效点本身不再有效。见证在到访后、离开前，最多晚于到访 150 毫秒。确认的接触时间至少为 60 毫秒。
 
-`tape` 显示接收顺序与推定的发生顺序，`frame` 解释一帧所用的派出依据，`sources` 分别显示三个来源。用 `timing` 查接收先后与发生时钟的差异。该命令统计一条记录到达时，已经收到的记录中有几条的发生时刻更晚。同一时刻不构成一次顺序倒置。`extract` 按连续帧范围给出精确字节副本及原始位置，片段保留源证据引用。
+## 部分证据核查
+
+一个接收批次可能同时容纳两组到访，其中一段原生日志损坏或来源断号。整批作废会让另一场次本可确认的服务重跑；直接跳过坏帧又可能把已经撤销的到访算成完成。`salvage` 先按严格流程跑同一轮真实台架，再对已核验磁带的副本施加可复算的损坏，案卷同时保留损坏磁带与同轮完好磁带：
+
+```sh
+node bin/visit.js salvage --cabinet work --id batch-a --situation parallel
+node bin/visit.js salvage --cabinet work --id batch-b --situation parallel --mode erase
+node bin/visit.js salvage --cabinet work --id batch-c --situation parallel --mode gap --frame 8
+node bin/visit.js review  --cabinet work --id batch-a
+node bin/visit.js frame   --cabinet work --id batch-a --number 8
+```
+
+`--mode` 取 `corrupt`（默认，翻转一个字节，信封身份仍可读但 CRC 失败）、`erase`（整帧清零，身份不可恢复）或 `gap`（整帧移除，暴露来源断号）；`--frame` 缺省指向最高到访编号的最后一条终端记录。损坏描述符必须能从完好字节逐字节重现损坏磁带，否则案卷无法入柜。
+
+宽容扫描器 `wire/salvage.js` 不再因单帧失败丢弃整批：仍可独立解码的帧照常入卷，坏帧、来源断号、尾帧不全、终止帧缺失、终止帧后余字节等逐条记入 `defects`。每条缺陷按能否归因划分范围：
+
+- 损坏帧的信封身份内部自洽，且其到访/凭号与独立核验过的 `grant` 互相印证时，缺陷只作用于该场次（`scope: "visit"`，依据 `ticket-grant-corroboration` 或 `corroborated-identity`）。其余场次的授权、到访与见证判断不依赖任何缺失资料，严格结论原样保留。
+- 身份无法恢复、凭号没有对应授权，或缺陷本身是来源断号/序号冲突时，缺失位置可能属于任意场次（`scope: "batch"`）。工作台来源的缺口还可能藏着一条 `revoke`，因此所有受影响场次一律降为 `needs-evidence`。
+
+结论为 `needs-evidence` 的场次保留 `gaps`：原始缺口的物理帧、来源、归因依据，以及不能确认的资格项（`authority-window`、`contact-sequence`、`witness-sighting`），让核查员看见是哪项判断悬而未决，而不是看到一个笼统的失败。部分案卷的 `review.mode` 为 `partial-evidence`，策略标记为 `visit-witness/partial-1`；`frame` 对坏帧同时给出损坏字节与同轮完好参照字节，对完好帧仍执行原有的原始帧复查，`extract`、`tape`、`sources`、`timing` 同样可用。`qualify` 把部分案卷单列在 `partialEvidence`，不计入五类工况的台架覆盖。
+
+
+`tape` 显示接收顺序与推定的发生顺序，`frame` 解释一帧所用的派出依据，`sources` 分别显示三个来源。用 `timing` 查接收先后与发生时钟的差异。该命令统计一条记录到达时，已经收到的记录中有几条的发生时刻更晚。同一时刻不构成一次顺序倒置。`extract` 按连续帧范围给出精确字节副本及原始位置，片段保留源证据引用；对部分案卷还会标出损坏帧并对照同轮完好字节。
 
 `compare --cabinet DIR --a ID --b ID` 比较同制品及判读规则下的证据变化和结论。`reproduce` 重跑已登记的工况并比较，接收顺序不同可以得出相同的业务结果。`list` 支持按 ID 分页，损坏文件继续可见。`qualify` 以给定案卷的制品和判读版本查看五类工况的台架覆盖，重复的同工况同字节证据合并计数。扫库上限或坏档会使覆盖结论待定。
 

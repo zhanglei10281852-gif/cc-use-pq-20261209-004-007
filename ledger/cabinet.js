@@ -3,7 +3,8 @@ import { constants } from 'node:fs';
 import { link, lstat, mkdir, open, opendir, realpath, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { demand, int, key, VisitFault, wrap } from '../lib/contract.js';
-import { encodeEvidence, readEvidence } from './envelope.js';
+import { encodeEvidence, readEvidence, readEvidenceText } from './envelope.js';
+import { encodeSalvage, SALVAGE_VERSION, decodeSalvage } from './salvage.js';
 
 const recordPattern = /^([a-z0-9][a-z0-9_-]{0,63})\.json$/;
 const MAX_INDEX_SCAN = 16_384;
@@ -53,6 +54,43 @@ async function publish(path, id, text) {
   }
 }
 
+async function readText(path) {
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const before = await handle.stat();
+    demand(before.isFile() && before.size > 0 && before.size <= 3_145_728,
+      'ARCHIVE', 'Evidence is not a bounded file');
+    const bytes = Buffer.alloc(before.size + 1);
+    let length = 0;
+    while (length < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, length, bytes.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    const after = await handle.stat();
+    demand(length === before.size && before.size === after.size && before.mtimeMs === after.mtimeMs &&
+      before.ctimeMs === after.ctimeMs, 'ARCHIVE', 'Evidence changed while being read');
+    try {
+      return new TextDecoder('utf8', { fatal: true }).decode(bytes.subarray(0, length));
+    } catch (error) {
+      throw new VisitFault('ARCHIVE', 'Evidence is not UTF-8', { cause: error });
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+function routeEvidence(text, id) {
+  let envelope;
+  try {
+    envelope = JSON.parse(text);
+  } catch (error) {
+    throw new VisitFault('ARCHIVE', 'Evidence is not complete JSON', { cause: error });
+  }
+  if (envelope?.body?.format === SALVAGE_VERSION) return decodeSalvage(text, id);
+  return readEvidenceText(text, id);
+}
+
 async function sortedIds(path, after) {
   const directory = await opendir(path);
   const ids = [];
@@ -73,7 +111,7 @@ export class Cabinet {
 
   async put(body) {
     const id = key(body.id);
-    const encoded = encodeEvidence(body);
+    const encoded = body.format === SALVAGE_VERSION ? encodeSalvage(body) : encodeEvidence(body);
     try {
       const location = await writableLocation(this.path);
       await publish(location, id, encoded);
@@ -87,7 +125,8 @@ export class Cabinet {
     key(id);
     try {
       const location = await checkLocation(this.path);
-      return await readEvidence(join(location, id + '.json'), id);
+      const text = await readText(join(location, id + '.json'));
+      return routeEvidence(text, id);
     } catch (error) {
       if (error.code === 'ENOENT') throw new VisitFault('NOT_FOUND', 'No evidence for ' + id);
       throw wrap('STORE', 'Unable to open evidence ' + id, error);
@@ -110,8 +149,11 @@ export class Cabinet {
     for (const id of page) {
       try {
         const { body } = await this.get(id);
-        items.push({ id, situation: body.situation, recordedAt: body.recordedAt, status: body.review.status,
-          buildId: body.origin.buildId, counts: body.review.counts });
+        items.push({
+          id, situation: body.situation, recordedAt: body.recordedAt, status: body.review.status,
+          buildId: body.origin.buildId, counts: body.review.counts,
+          mode: body.review.mode ?? 'complete-evidence',
+        });
       } catch (error) {
         items.push({ id, unreadable: error.code ?? 'STORE' });
       }
